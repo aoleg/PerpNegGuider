@@ -92,3 +92,7 @@ Steps that Forge runs without the negative prompt on purpose (Skip Early CFG, NG
 - Models sampled in context windows (video) are not handled; the extension stands down on them.
 - Start and End count Forge's nominal steps, so in img2img and Hires. fix at a denoising strength below 1 they cover a larger share than they say.
 - Auto's share of one tenth is calibrated on Ideogram 4.6 dev. On other models it has not been checked.
+
+## License
+
+[AGPL-3.0](LICENSE), as Forge Neo itself. Copyright (C) 2026 ghleg.
