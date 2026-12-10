@@ -95,4 +95,4 @@ Steps that Forge runs without the negative prompt on purpose (Skip Early CFG, NG
 
 ## License
 
-[AGPL-3.0](LICENSE), as Forge Neo itself. Copyright (C) 2026 ghleg.
+[AGPL-3.0](LICENSE), as Forge Neo itself. Copyright (C) 2026 aoleg.
