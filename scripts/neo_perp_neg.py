@@ -48,6 +48,8 @@ class PerpNegGuidance(scripts.Script):
     """the Guidance of every sampling pass of the running job, for the summary line"""
     reason: str | None = None
     """the stand-down being reported, so it is said once and not once per image"""
+    debug: bool = False
+    """Debug info is ticked for the running job: the console lines are printed"""
     caches: dict = {}
     """Forge-style conditioning caches, one slot per (prompt kind, pass)"""
 
@@ -124,6 +126,10 @@ class PerpNegGuidance(scripts.Script):
 
             apply_to_hr = gr.Checkbox(True, label="Apply to the Hires. fix pass", elem_id=self.elem_id("hires"))
 
+            debug = gr.Checkbox(False, label="Debug info", info="print what was done to the console, one line per picture", elem_id=self.elem_id("debug"))
+            #   off at every start: a diagnostic switch is not a preference
+            debug.do_not_save_to_config = True
+
         self._wire_cfg_unlock(enable)
 
         self.infotext_fields = [
@@ -135,8 +141,8 @@ class PerpNegGuidance(scripts.Script):
             (auto, lambda d: (AUTO in d) if SCALE in d else None),
         ]
 
-        #   Auto is the last argument: an API caller that sends the first five keeps working
-        return [enable, scale, start, end, apply_to_hr, auto]
+        #   newer arguments go last: an API caller that sends only the first five keeps working
+        return [enable, scale, start, end, apply_to_hr, auto, debug]
 
     def _wire_cfg_unlock(self, enable):
         """The CFG slider's own event is covered by `cfg_unlock`; ticking Enable fires no CFG event, so the
@@ -162,17 +168,18 @@ class PerpNegGuidance(scripts.Script):
 
     @classmethod
     def _stand_down(cls, message: str, level: str = "warning"):
-        """Standing down looks exactly like working with nothing to do, so it is said; once per reason."""
-        if cls.reason != message:
+        """Standing down looks exactly like working with nothing to do, so Debug info says it; once per reason."""
+        if cls.debug and cls.reason != message:
             cls.reason = message
-            getattr(logger, level)(f"Perp-Neg: {message}")
+            getattr(logger, level)(f"Perp-Neg: not applied: {message}")
         return None
 
-    def process(self, p, enable, scale, start, end, apply_to_hr, auto=True, *args, **kwargs):
+    def process(self, p, enable, scale, start, end, apply_to_hr, auto=True, debug=False, *args, **kwargs):
         cls = PerpNegGuidance
 
         #   an interrupted job never reaches `postprocess`
         cls.passes = []
+        cls.debug = bool(debug)
         cfg_unlock.set_enabled(self._tab, bool(enable))
 
         if not enable:
@@ -193,7 +200,7 @@ class PerpNegGuidance(scripts.Script):
         if auto:
             p.extra_generation_params[AUTO] = lib_perp_neg.AUTO_SHARE
 
-    def process_before_every_sampling(self, p, enable, scale, start, end, apply_to_hr, auto=True, *args, **kwargs):
+    def process_before_every_sampling(self, p, enable, scale, start, end, apply_to_hr, auto=True, debug=False, *args, **kwargs):
         cls = PerpNegGuidance
 
         if not enable:
@@ -208,13 +215,13 @@ class PerpNegGuidance(scripts.Script):
         end = clamp(end, 0.0, 1.0, 1.0)
 
         if scale <= 0.0:
-            return cls._stand_down("Negative scale is 0, which pushes nothing; stood down", "info")
+            return cls._stand_down("Negative scale is 0", "info")
         if start >= end:
-            return cls._stand_down("Start is not below End, which is an empty window; stood down")
+            return cls._stand_down("Start is not below End")
 
         negatives = [str(text or "") for text in self._negative_prompts(p, hires)]
         if not any(text.strip() for text in negatives):
-            return cls._stand_down("the negative prompt is empty, so there is nothing to push away from; stood down", "info")
+            return cls._stand_down("the negative prompt is empty", "info")
 
         cfg = float((getattr(p, "hr_cfg", None) if hires else getattr(p, "cfg_scale", None)) or 1.0)
         at_cfg1 = math.isclose(cfg, 1.0)
@@ -225,7 +232,8 @@ class PerpNegGuidance(scripts.Script):
                 #   above CFG 1 Forge predicts the negative prompt itself, and that prediction is reused
                 negative = self._schedules(p, "negative", negatives, hires) if at_cfg1 else None
         except Exception:
-            logger.exception("Perp-Neg: could not encode the prompts for this model; stood down")
+            #   a failure, not a report: said with or without Debug info
+            logger.exception("Perp-Neg: not applied: could not encode the prompts for this model")
             cls.reason = None
             return
 
@@ -236,7 +244,8 @@ class PerpNegGuidance(scripts.Script):
             negative=negative,
             empty=empty,
             where=partial(self._where, p),
-            log=logger,
+            log=logger if cls.debug else None,
+            name="Hires. fix" if hires else "",
             auto_share=float(lib_perp_neg.AUTO_SHARE) if auto else 0.0,
         )
 
@@ -246,9 +255,6 @@ class PerpNegGuidance(scripts.Script):
 
         cls.passes.append(guidance)
         cls.reason = None
-
-        passes = "two extra model passes per step" if at_cfg1 else "one extra model pass per step"
-        logger.info(f"Perp-Neg: negative scale {scale:g} at CFG {cfg:g}{' (Hires. fix)' if hires else ''}, {passes}")
 
     @staticmethod
     def _negative_prompts(p, hires: bool) -> list:
@@ -287,14 +293,15 @@ class PerpNegGuidance(scripts.Script):
     def postprocess(self, p, processed, enable, *args):
         cls = PerpNegGuidance
 
-        if enable:
+        if enable and cls.debug:
             for guidance in cls.passes:
+                tag = f"Perp-Neg, {guidance.name}" if guidance.name else "Perp-Neg"
                 summary = guidance.summary()
                 if summary:
-                    logger.info(f"Perp-Neg: {summary}")
+                    logger.info(f"{tag}: {summary}")
                 elif guidance.calls:
-                    logger.warning("Perp-Neg was on but guided no step of this pass: Start and End excluded every step, or Forge ran every step without the negative prompt")
+                    logger.warning(f"{tag}: no step guided: Start and End left none, or Forge ran every step without the negative prompt")
                 if guidance.left_alone:
-                    logger.info(f"Perp-Neg: {guidance.left_alone} steps were left alone because Forge ran them without the negative prompt (Skip Early CFG or NGMS)")
+                    logger.info(f"{tag}: {guidance.left_alone} steps not guided: Forge ran them without the negative prompt (Skip Early CFG, NGMS)")
 
         cls.passes = []

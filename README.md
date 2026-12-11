@@ -42,16 +42,28 @@ Put the folder into `extensions` and restart the webui. Open **Perp-Neg Guidance
 | Start, End | 0, 1 | Guide only this part of the steps. Lowering End saves the extra passes of the late steps. |
 | Auto | on | Stop guiding by itself once the push has faded. See below. |
 | Apply to the Hires. fix pass | on | The Hires. fix pass uses its own negative prompt and its own CFG. |
+| Debug info | off | Print one line per picture to the console. Not remembered: it is off at every start. |
 
 The settings are written to the image's generation parameters and read back from them.
 
-After each job the console says how many steps were guided, how much the negative prompt overlapped the positive one, and how large the push was next to the prompt's own pull. A negative prompt that says nearly what the prompt says overlaps by nearly 1 and pushes almost nothing.
+The extension prints nothing to the console unless **Debug info** is ticked. With it, each picture gets one line:
+
+```
+Perp-Neg: guided 7 of 12 steps (+14 passes), stopped by Auto; overlap 0.26, push 1.17x
+```
+
+- `guided 7 of 12 steps (+14 passes)`: how many steps were guided and how many extra model passes that cost. A sampler that runs the model twice per step counts each run.
+- `stopped by Auto`: Auto ended the guiding. With Auto on and no stop, the line ends in `still 45% of peak`: the push had only come down that far by the last step.
+- `overlap`: how much of the negative prompt's direction the prompt already covers. Near 1 means the two say nearly the same and there is almost nothing to push away from.
+- `push`: the size of the push next to the prompt's own pull, on average over the guided steps.
+
+When the extension is on but does nothing (an empty negative prompt, Negative scale 0, Start not below End), Debug info says `Perp-Neg: not applied:` and the reason.
 
 ## Auto
 
 The three predictions differ most while the picture is being laid out and agree more and more after that. On Ideogram 4.6 dev the push of step 6 is about a tenth of the push of step 1, and after that it changes almost nothing, while each guided step costs the same two extra passes.
 
-With Auto on, guiding stops once the push has fallen below a tenth of the largest push of the pass. The share is taken from the pass itself, so it needs no setting per model or per number of steps. End still applies: guiding stops at whichever comes first. The console says at which step Auto stopped.
+With Auto on, guiding stops once the push has fallen below a tenth of the largest push of the pass. The share is taken from the pass itself, so it needs no setting per model or per number of steps. End still applies: guiding stops at whichever comes first. Debug info shows whether Auto stopped.
 
 Measured on Ideogram 4.6 dev: Auto stopped after 5 of 8 steps, 6 or 7 of 12, and 8 to 10 of 20. Next to the picture with every step guided, the picture with Auto differed by 0.3 to 2.5 brightness levels out of 255 on average, which is hard to see without flipping between the two. A negative prompt against film grain left 0 to 4 % more grain at 12 steps and 9 % more at 20.
 

@@ -51,6 +51,9 @@ class Guidance:
     where: Callable[[], tuple] | None = None
     """() -> (step, total steps) of the sampler, or None when the sampler cannot be asked."""
     log: Any = None
+    """where the console lines go; None keeps the pass silent"""
+    name: str = ""
+    """which pass this is, for the console line; empty for the first pass"""
 
     auto_share: float = 0.0
     """Auto: stop guiding once the correction is below this share of the pass's largest one. 0 = never stop."""
@@ -60,6 +63,8 @@ class Guidance:
     stopped_at: int | None = None
     """the model step whose correction was the last one"""
     stopped_share: float = 0.0
+    last_share: float | None = None
+    """the latest correction as a share of the largest one"""
     skipped: int = 0
     """model steps left alone after the automatic stop"""
 
@@ -93,7 +98,7 @@ class Guidance:
     def in_window(self, fraction: float | None) -> bool:
         if fraction is None:
             if self.start > 0.0 or self.end < 1.0:
-                self.say("window", "could not read the sampler's step, so Start and End are ignored and every step is guided")
+                self.say("window", "Start and End ignored: the sampler does not report its step")
             return True
         if self.start > 0.0 and fraction < self.start:
             return False
@@ -108,9 +113,11 @@ class Guidance:
         size = correction.float().flatten(1).norm(dim=1)
         if self.peak is None or self.peak.shape != size.shape:
             self.peak = size
+            self.last_share = 1.0
             return
         self.peak = torch.maximum(self.peak, size)
         share = size / self.peak.clamp_min(torch.finfo(torch.float32).tiny)
+        self.last_share = float(share.max())
         #   a batch stops together: the extra passes are run for the whole batch or not at all
         if bool(torch.all(share < self.auto_share)):
             self.stopped = True
@@ -122,12 +129,13 @@ class Guidance:
             return None
         overlap = self.overlap_sum / self.guided
         push = self.push_sum / self.guided
-        text = (f"{self.guided} of {self.calls} model steps guided, {self.extra_passes} extra passes; the negative "
-                f"prompt overlaps the positive by {overlap:.2f} on average, and the push is {push:.2f} of the positive "
-                f"prompt's own pull")
+        text = f"guided {self.guided} of {self.calls} steps (+{self.extra_passes} passes)"
         if self.stopped:
-            text += (f". Auto stopped guiding after model step {self.stopped_at}, where the correction was down to "
-                     f"{self.stopped_share:.0%} of its largest")
+            text += ", stopped by Auto"
+        text += f"; overlap {overlap:.2f}, push {push:.2f}x"
+        if not self.stopped and self.auto_share > 0.0 and self.last_share is not None:
+            #   Auto was on and found the push too large to stop at
+            text += f", still {self.last_share:.0%} of peak"
         return text
 
 
@@ -208,7 +216,7 @@ def make_hook(guidance: Guidance):
         model_options = args["model_options"]
 
         if uses_context_windows(x):
-            guidance.say("context", "this model is sampled in context windows, which this extension does not handle; stood down")
+            guidance.say("context", "not applied: models sampled in context windows are not supported")
             return denoised
 
         #   at CFG 1 Forge drops the negative pass and leaves zeros behind, not None
